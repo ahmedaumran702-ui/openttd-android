@@ -1,0 +1,98 @@
+name: TIQ APK
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  NDK_VERSION: 29.0.14206865
+  VCPKG_COMMIT: 65514b43a035548911e1789071785a9827470cdc
+
+jobs:
+  android:
+    name: Android APK
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build autoconf autoconf-archive automake libtool
+          yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" "ndk;${NDK_VERSION}" "platforms;android-36" > /dev/null
+
+      - name: Set up vcpkg
+        run: |
+          git clone https://github.com/microsoft/vcpkg.git "${RUNNER_TEMP}/vcpkg"
+          git -C "${RUNNER_TEMP}/vcpkg" checkout "${VCPKG_COMMIT}"
+          "${RUNNER_TEMP}/vcpkg/bootstrap-vcpkg.sh" -disableMetrics
+
+      - name: Cache vcpkg packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/vcpkg/archives
+          key: vcpkg-android-${{ env.VCPKG_COMMIT }}-${{ hashFiles('vcpkg.json') }}
+          restore-keys: |
+            vcpkg-android-${{ env.VCPKG_COMMIT }}-
+            vcpkg-android-
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Configure
+        run: |
+          CMAKE_DIR="$(dirname "$(dirname "$(command -v cmake)")")"
+          [ -x "${CMAKE_DIR}/bin/ninja" ] || sudo ln -s "$(command -v ninja)" "${CMAKE_DIR}/bin/ninja"
+          cat > os/android/local.properties <<EOF
+          sdk.dir=${ANDROID_HOME}
+          cmake.dir=${CMAKE_DIR}
+          vcpkg.root=${RUNNER_TEMP}/vcpkg
+          EOF
+
+      - name: Set up signing key
+        env:
+          KS: ${{ secrets.TIQ_KEYSTORE_BASE64 }}
+          KSP: ${{ secrets.TIQ_KEYSTORE_PASSWORD }}
+          KA: ${{ secrets.TIQ_KEY_ALIAS }}
+          KP: ${{ secrets.TIQ_KEY_PASSWORD }}
+        run: |
+          if [ -z "${KS}" ]; then
+            echo "::error::TIQ signing key is not configured."
+            exit 1
+          fi
+          echo "${KS}" | base64 -d > "${RUNNER_TEMP}/release.jks"
+          {
+            echo "OPENTTD_KEYSTORE=${RUNNER_TEMP}/release.jks"
+            echo "OPENTTD_KEYSTORE_PASSWORD=${KSP}"
+            echo "OPENTTD_KEY_ALIAS=${KA}"
+            echo "OPENTTD_KEY_PASSWORD=${KP}"
+          } >> "${GITHUB_ENV}"
+
+      - name: Build
+        working-directory: os/android
+        env:
+          OPENTTD_ABIS: arm64-v8a,armeabi-v7a
+          OPENTTD_VERSION_NAME: tiq-1
+        run: |
+          ./gradlew assembleRelease --console=plain
+          mkdir -p "${GITHUB_WORKSPACE}/dist"
+          cp app/build/outputs/apk/release/app-release.apk "${GITHUB_WORKSPACE}/dist/OpenTTD-tiq-1-android-arm.apk"
+          ls -l "${GITHUB_WORKSPACE}/dist"
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: tiq-apk
+          path: dist/*.apk
