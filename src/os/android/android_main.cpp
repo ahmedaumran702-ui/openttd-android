@@ -197,11 +197,47 @@ void ShowAndroidAppSettings()
 	env->DeleteLocalRef(activity);
 }
 
+/**
+ * Speak a line with the Android text-to-speech engine; see TiqSpeech.java.
+ *
+ * The game calls this for every line it wants spoken. The method is looked up
+ * through the activity's own class, because FindClass() on a native thread
+ * only sees the system class loader and cannot find our classes.
+ *
+ * @param text What to say, in UTF-8.
+ * @param interrupt Whether to stop the line that is being spoken first.
+ */
+void AndroidSpeak(const std::string &text, bool interrupt)
+{
+	if (text.empty()) return;
+
+	JNIEnv *env = static_cast<JNIEnv *>(SDL_AndroidGetJNIEnv());
+	jobject activity = static_cast<jobject>(SDL_AndroidGetActivity());
+	if (env == nullptr || activity == nullptr) return;
+
+	jclass cls = env->GetObjectClass(activity);
+	jmethodID method = env->GetStaticMethodID(cls, "speakLine", "(Ljava/lang/String;Z)V");
+	if (method != nullptr) {
+		jstring line = env->NewStringUTF(text.c_str());
+		if (line != nullptr) {
+			env->CallStaticVoidMethod(cls, method, line, interrupt ? JNI_TRUE : JNI_FALSE);
+			env->DeleteLocalRef(line);
+		}
+	}
+	if (env->ExceptionCheck()) env->ExceptionClear();
+
+	env->DeleteLocalRef(cls);
+	env->DeleteLocalRef(activity);
+}
+
 /* SDL_main.h renames this to SDL_main and exports it for SDLActivity. */
 int main(int argc, char *argv[])
 {
 	RedirectStdioToLogcat();
 	SetupDirectories();
+
+	/* First line of self-voicing: proves the speech bridge works before the game draws anything. */
+	AndroidSpeak("OpenTTD", false);
 
 	/* Make sure our arguments contain only valid UTF-8 characters. */
 	std::vector<std::string_view> params;

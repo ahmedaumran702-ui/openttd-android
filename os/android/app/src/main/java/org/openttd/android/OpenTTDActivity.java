@@ -43,6 +43,8 @@ public class OpenTTDActivity extends SDLActivity {
         }
         /* Must be done before the native code starts. */
         StorageLocation.applyForNative(this);
+        /* Self-voicing: the game speaks through this engine, see TiqSpeech.java. */
+        TiqSpeech.init(this);
         running = true;
         super.onCreate(savedInstanceState);
     }
@@ -50,6 +52,7 @@ public class OpenTTDActivity extends SDLActivity {
     @Override
     protected void onDestroy() {
         running = false;
+        TiqSpeech.shutdown();
         super.onDestroy();
     }
 
@@ -141,6 +144,15 @@ public class OpenTTDActivity extends SDLActivity {
     /** Called from android_main.cpp, after the game quit because of #nativeRequestRestart. */
     public static void restartApp() {
         RestartActivity.restart(SDL.getContext());
+    }
+
+    /**
+     * Speak a line with the Android text-to-speech engine.
+     *
+     * Called from AndroidSpeak() in android_main.cpp, on the game thread.
+     */
+    public static void speakLine(String text, boolean interrupt) {
+        TiqSpeech.speak(text, interrupt);
     }
 
     @Override

@@ -10,9 +10,12 @@
 #ifndef ANDROID_H
 #define ANDROID_H
 
+#include <string>
+
 void ShowAndroidAppSettings();
 bool AndroidRestartRequested();
 void AndroidGetJoystick(float &x, float &y);
 bool AndroidPopMouseButtonEvent(int &button, bool &down);
+void AndroidSpeak(const std::string &text, bool interrupt);
 
 #endif /* ANDROID_H */

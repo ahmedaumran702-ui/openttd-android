@@ -393,6 +393,10 @@ static WindowDesc _select_game_desc(
 void ShowSelectGameWindow()
 {
 	new SelectGameWindow(_select_game_desc);
+#ifdef __ANDROID__
+	/* Self-voicing: the main menu is the first screen a player meets. */
+	AndroidSpeak("Main menu. New game, Load game, Exit.", false);
+#endif
 }
 
 static void AskExitGameCallback(Window *, bool confirmed)
