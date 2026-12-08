@@ -59,20 +59,8 @@ public final class TiqSpeech {
         final Context app = context.getApplicationContext();
         handler.post(() -> {
             if (engine != null || failed) return;
-            logEngines();
             startEngine(app, null);
         });
-    }
-
-    /** Write down which engines the device has, so a failure is easy to place. */
-    private static void logEngines() {
-        try {
-            for (TextToSpeech.EngineInfo info : TextToSpeech.getEngines()) {
-                Log.i(TAG, "ENGINE " + info.name + " system=" + info.system);
-            }
-        } catch (RuntimeException e) {
-            Log.i(TAG, "ENGINE list unavailable: " + e);
-        }
     }
 
     /**
