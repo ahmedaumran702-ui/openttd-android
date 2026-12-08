@@ -19,6 +19,15 @@
     <!-- Used by SDL for game controllers. -->
     <uses-permission android:name="android.permission.VIBRATE" />
 
+    <!-- TextToSpeech finds the speech engines through this intent. Without it,
+         Android hides them from an app that targets API 30 or newer, and
+         starting the engine fails with a plain error. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
+
     <application
         android:label="@string/app_name"
         android:icon="@mipmap/ic_launcher"
