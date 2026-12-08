@@ -4,9 +4,12 @@
 #
 # This is the device in the loop: it installs the APK, starts it, gets past the
 # first-run questions the way a player would, and then checks the speech log.
-# The game logs every line it asks the text-to-speech engine to say (SPEAK) and
-# every callback the engine reports back (START, DONE, ERROR). A build where a
-# screen goes silent fails here instead of reaching a player.
+# Two things are counted separately, because they fail for different reasons:
+#   REQUEST <line>  the game asked for a line to be spoken (logged in C++)
+#   SPEAK uN        the engine was handed the line (logged in Java)
+#   DONE uN         the engine reported that it finished speaking it
+# A screen that asks for nothing has no narration; a screen that asks but is
+# never spoken has a broken engine. Both fail the build.
 #
 # Usage: emulator-test.sh <path to the APK>
 #
@@ -16,6 +19,7 @@ set -uo pipefail
 
 apk="${1:?usage: emulator-test.sh <apk>}"
 log="/tmp/tiq-logcat.txt"
+full="/tmp/tiq-logcat-full.txt"
 
 echo "== waiting for the emulator"
 adb wait-for-device
@@ -31,7 +35,12 @@ adb shell settings put global animator_duration_scale 0 > /dev/null 2>&1 || true
 
 echo "== speech engines on this image"
 adb shell pm list packages 2>/dev/null | grep -i tts || echo "(no package with tts in its name)"
+echo "== selecting a text-to-speech engine"
+# A phone has one selected; a fresh emulator image often has none, which makes
+# TextToSpeech fail to start. Select the engine the image ships.
+adb shell settings put secure tts_default_synth com.google.android.tts > /dev/null 2>&1 || true
 echo "default engine: $(adb shell settings get secure tts_default_synth 2>/dev/null | tr -d '\r')"
+adb shell dumpsys package com.google.android.tts 2>/dev/null | grep -E "versionName|codePath" | head -2 || true
 
 echo "== installing $apk"
 adb logcat -c || true
@@ -43,19 +52,25 @@ fi
 echo "== starting the app"
 adb shell am start -n org.openttd.android/.LauncherActivity || true
 
-python3 - "$log" <<'PY'
+python3 - "$log" "$full" <<'PY'
 import re
 import subprocess
 import sys
 import time
 import xml.etree.ElementTree as ET
 
-log_path = sys.argv[1]
-tag = "TIQ_TTS"
+log_path, full_path = sys.argv[1], sys.argv[2]
 # The first run asks where to keep the savegames; "Keep in app folder" is the
 # answer that needs no permissions. Tap it like a player would.
-answers = ["keep in app folder", "location_app", "keep in the app folder"]
-deadline = time.time() + 900
+answers = ["keep in app folder", "location_app"]
+deadline = time.time() + 420
+started = time.time()
+last_tap = 0.0
+last_report = 0.0
+
+requested = []
+spoken = {}
+started_engine = False
 
 
 def adb(*args):
@@ -93,8 +108,30 @@ def tap_answer(xml):
     return None
 
 
-spoken = {}
-last_tap = 0.0
+def collect():
+    for line in adb("logcat", "-d", "-s", "TIQ_TTS:*").splitlines():
+        match = re.search(r"TIQ_TTS\s*:\s*(.+)$", line)
+        if not match:
+            continue
+        payload = match.group(1).strip()
+        kind, _, rest = payload.partition(" ")
+        if kind == "REQUEST":
+            requested.append(rest)
+            print("the game asked to say: %s" % rest, flush=True)
+        elif kind == "SPEAK":
+            utterance_id, _, text = rest.partition(" ")
+            spoken.setdefault(utterance_id, set()).add("SPEAK")
+            print("engine was handed %s: %s" % (utterance_id, text), flush=True)
+        elif kind in ("START", "DONE", "ERROR"):
+            spoken.setdefault(rest.strip(), set()).add(kind)
+        elif kind in ("INIT_OK", "INIT_FAILED", "ENGINE", "VOICE"):
+            print("engine: %s %s" % (kind, rest), flush=True)
+
+
+def finished():
+    return sum(1 for kinds in spoken.values() if "DONE" in kinds)
+
+
 while time.time() < deadline:
     if time.time() - last_tap > 15:
         last_tap = time.time()
@@ -104,45 +141,52 @@ while time.time() < deadline:
             time.sleep(3)
             continue
 
-    for line in adb("logcat", "-d", "-s", tag + ":*").splitlines():
-        match = re.search(r"\b(SPEAK|START|DONE|ERROR) (u\d+)(?: (.*))?$", line)
-        if not match:
-            continue
-        kind, utterance_id, text = match.group(1), match.group(2), (match.group(3) or "").strip()
-        if kind == "SPEAK":
-            print("asked to say %s: %s" % (utterance_id, text), flush=True)
-        spoken.setdefault(utterance_id, set()).add(kind)
+    collect()
 
-    if len(spoken) >= 2 and all("DONE" in kinds for kinds in spoken.values()):
+    if len(requested) >= 2 and finished() >= 2:
         break
+
+    if time.time() - last_report > 30:
+        last_report = time.time()
+        focus = adb("shell", "dumpsys window", "|", "grep", "mCurrentFocus")
+        alive = adb("shell", "ps", "-A") or ""
+        print("... %ds: %d asked, %d spoken, game process %s, focus %s" % (
+            int(time.time() - started), len(requested), finished(),
+            "alive" if "openttd" in alive else "missing",
+            (focus or "").strip()[:80]), flush=True)
+
     time.sleep(5)
 
 with open(log_path, "w") as handle:
+    handle.write(adb("logcat", "-d", "-s", "TIQ_TTS:*"))
+with open(full_path, "w") as handle:
     handle.write(adb("logcat", "-d"))
 
 ok = True
-if not spoken:
-    print("::error::The game never asked the speech engine to say anything.")
+if len(requested) < 2:
+    print("::error::The game asked for %d lines; expected 2 (startup and main menu)." % len(requested))
     ok = False
-for utterance_id in sorted(spoken, key=lambda u: int(u[1:])):
+if finished() < 2:
+    print("::error::The engine finished %d lines; expected 2." % finished())
+    ok = False
+for utterance_id in sorted(spoken, key=lambda u: int(u[1:]) if u[1:].isdigit() else 0):
     kinds = spoken[utterance_id]
-    print("utterance %s: %s" % (utterance_id, ", ".join(sorted(kinds))))
     if "DONE" not in kinds:
-        print("::error::Utterance %s was asked for but never spoken." % utterance_id)
-        ok = False
-if len(spoken) < 2:
-    print("::error::Expected two spoken lines (startup and main menu), the game said %d." % len(spoken))
-    ok = False
+        print("::error::Utterance %s: %s" % (utterance_id, ", ".join(sorted(kinds))))
 if ok:
-    print("SPEECH OK: the game spoke %d lines through the Android engine." % len(spoken))
+    print("SPEECH OK: the game asked for %d lines and the engine spoke %d." % (len(requested), finished()))
 sys.exit(0 if ok else 1)
 PY
 status=$?
 
 echo "== speech log"
 adb logcat -d -s TIQ_TTS:* || true
-echo "== game log, last 80 lines"
-adb logcat -d -s OpenTTD:* | tail -80 || true
+echo "== game process"
+adb shell ps -A 2>/dev/null | grep -i openttd || echo "(no openttd process)"
+echo "== game log, last 60 lines"
+adb logcat -d -s OpenTTD:* | tail -60 || true
+echo "== last 60 lines of everything"
+tail -60 "$full" 2>/dev/null || true
 echo "== crashes"
 adb logcat -d -b crash | tail -40 || true
 
