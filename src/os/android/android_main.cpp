@@ -211,6 +211,10 @@ void AndroidSpeak(const std::string &text, bool interrupt)
 {
 	if (text.empty()) return;
 
+	/* Log the request here as well as in Java: if the engine is broken, the
+	 * game's side of the conversation must still be visible. */
+	__android_log_print(ANDROID_LOG_INFO, "TIQ_TTS", "REQUEST %s", text.c_str());
+
 	JNIEnv *env = static_cast<JNIEnv *>(SDL_AndroidGetJNIEnv());
 	jobject activity = static_cast<jobject>(SDL_AndroidGetActivity());
 	if (env == nullptr || activity == nullptr) return;
