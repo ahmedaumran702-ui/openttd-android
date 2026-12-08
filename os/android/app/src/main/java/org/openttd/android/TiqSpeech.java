@@ -52,6 +52,13 @@ public final class TiqSpeech {
     private static Locale voice;
     private static int next_id = 0;
 
+    /** The last line handed to the engine, and when, so a redraw cannot repeat it. */
+    private static String last_text;
+    private static long last_time;
+
+    /** A line repeated inside this window is a redraw, not the player asking again. */
+    private static final long REPEAT_WINDOW_MS = 2000;
+
     private TiqSpeech() {}
 
     /** Start the speech engine; call once from the activity, on the UI thread. */
@@ -145,6 +152,13 @@ public final class TiqSpeech {
         if (text == null || text.isEmpty()) return;
         handler.post(() -> {
             if (failed) return;
+            /* The main menu is announced from ShowSelectGameWindow, which the game
+             * calls more than once at startup; without this the same sentence is
+             * queued several times and the player hears it again and again. */
+            long now = System.currentTimeMillis();
+            if (text.equals(last_text) && now - last_time < REPEAT_WINDOW_MS) return;
+            last_text = text;
+            last_time = now;
             if (!ready) {
                 if (pending.size() < MAX_PENDING) pending.add(text);
                 return;
