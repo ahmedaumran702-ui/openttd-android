@@ -1,0 +1,116 @@
+name: TIQ release
+
+# Publishes the built APKs as release assets so they can be downloaded from a
+# phone browser in one tap. Workflow assets are the only way to get a 69 MB file
+# onto a release without a personal access token.
+
+on:
+  workflow_dispatch:
+    inputs:
+      plain_run:
+        description: 'Run id whose tiq-apk artifact is the plain port'
+        required: true
+        default: '47947079255'
+      speech_run:
+        description: 'Run id whose tiq-apk artifact speaks'
+        required: true
+        default: '47972061086'
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fetch the two APKs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh run download "${{ inputs.plain_run }}" --repo "${{ github.repository }}" --name tiq-apk --dir plain
+          gh run download "${{ inputs.speech_run }}" --repo "${{ github.repository }}" --name tiq-apk --dir speech
+          find plain speech -type f -name '*.apk' -exec ls -l {} \;
+
+      - name: Publish tiq-1, the plain port
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          apk=$(find plain -name '*.apk' | head -1)
+          cp "$apk" OpenTTD-tiq-1-android-arm.apk
+          cat > notes-plain.md <<'NOTES'
+          OpenTTD for Android, built by Tiq as an accessibility project. This is an
+          unofficial build of the community Android port, not an official OpenTTD
+          release.
+
+          What is in it:
+
+          - Package org.openttd.android, version tiq-1
+          - Android 9 (API 28) and newer
+          - Both 64-bit and 32-bit ARM
+          - Includes the OpenGFX, OpenSFX and OpenMSX base content, so the game runs
+            without downloading graphics or sound first
+          - Signed with a Tiq build key, so it cannot replace a Play Store copy and a
+            Play Store copy cannot replace it
+
+          This build has no screen-reader support of its own. It is the port as the
+          community maintains it.
+
+          Licence: OpenTTD is free software under the GNU General Public License
+          version 2, and this build is distributed under the same licence. The
+          complete corresponding source is in this repository, branch main.
+          NOTES
+          gh release delete tiq-1 --repo "${{ github.repository }}" --yes --cleanup-tag || true
+          gh release create tiq-1 OpenTTD-tiq-1-android-arm.apk --repo "${{ github.repository }}" \
+            --title 'TIQ accessibility build 1 (plain port)' \
+            --notes-file notes-plain.md
+
+      - name: Publish tiq-2, the speaking build
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          apk=$(find speech -name '*.apk' | head -1)
+          cp "$apk" OpenTTD-tiq-2-speech-arm.apk
+          cat > notes-speech.md <<'NOTES'
+          OpenTTD for Android, built by Tiq as an accessibility project. This is an
+          unofficial build of the community Android port, not an official OpenTTD
+          release.
+
+          What is new here: the app speaks through Android's own text-to-speech
+          engine. At startup it says the app name, and when the main menu opens it
+          reads the menu items aloud. It prefers an Arabic (Egypt) voice, then any
+          Arabic voice, then US English. Every spoken line is logged, and the build
+          fails unless an emulator confirms the engine finished speaking, so a silent
+          build cannot be published by mistake.
+
+          Still to come: the rest of the menus, the map, and keyboard or gesture
+          control. Screens other than the startup line and the main menu are still
+          silent.
+
+          What is in it:
+
+          - Package org.openttd.android, version tiq-1
+          - Android 9 (API 28) and newer
+          - Both 64-bit and 32-bit ARM
+          - Includes the OpenGFX, OpenSFX and OpenMSX base content
+          - Signed with the same Tiq build key as build 1, so it installs over it as
+            an update
+
+          Licence: OpenTTD is free software under the GNU General Public License
+          version 2, and this build is distributed under the same licence. The
+          complete corresponding source is in this repository, branch main.
+          NOTES
+          gh release delete tiq-2 --repo "${{ github.repository }}" --yes --cleanup-tag || true
+          gh release create tiq-2 OpenTTD-tiq-2-speech-arm.apk --repo "${{ github.repository }}" \
+            --title 'TIQ accessibility build 2 (speaks the startup line and the main menu)' \
+            --notes-file notes-speech.md
+
+      - name: Show what was published
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release view tiq-1 --repo "${{ github.repository }}" --json tagName,assets
+          gh release view tiq-2 --repo "${{ github.repository }}" --json tagName,assets
