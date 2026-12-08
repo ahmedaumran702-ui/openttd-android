@@ -37,6 +37,9 @@ public final class TiqSpeech {
         Locale.US,
     };
 
+    /** Engine to fall back on when the system has no default text-to-speech engine. */
+    private static final String FALLBACK_ENGINE = "com.google.android.tts";
+
     /** Lines the game wants spoken before the engine finished starting. */
     private static final int MAX_PENDING = 32;
 
@@ -56,34 +59,77 @@ public final class TiqSpeech {
         final Context app = context.getApplicationContext();
         handler.post(() -> {
             if (engine != null || failed) return;
-            engine = new TextToSpeech(app, status -> {
-                if (status != TextToSpeech.SUCCESS) {
-                    failed = true;
-                    Log.e(TAG, "INIT_FAILED status=" + status);
-                    return;
-                }
-                chooseVoice();
-                engine.setOnUtteranceProgressListener(new UtteranceProgressListener() {
-                    @Override
-                    public void onStart(String utterance_id) {
-                        Log.i(TAG, "START " + utterance_id);
-                    }
-
-                    @Override
-                    public void onDone(String utterance_id) {
-                        Log.i(TAG, "DONE " + utterance_id);
-                    }
-
-                    @Override
-                    public void onError(String utterance_id) {
-                        Log.e(TAG, "ERROR " + utterance_id);
-                    }
-                });
-                ready = true;
-                Log.i(TAG, "INIT_OK voice=" + (voice == null ? "none" : voice.toLanguageTag()));
-                while (!pending.isEmpty()) say(pending.poll());
-            });
+            logEngines();
+            startEngine(app, null);
         });
+    }
+
+    /** Write down which engines the device has, so a failure is easy to place. */
+    private static void logEngines() {
+        try {
+            for (TextToSpeech.EngineInfo info : TextToSpeech.getEngines()) {
+                Log.i(TAG, "ENGINE " + info.name + " system=" + info.system);
+            }
+        } catch (RuntimeException e) {
+            Log.i(TAG, "ENGINE list unavailable: " + e);
+        }
+    }
+
+    /**
+     * Create the engine.
+     *
+     * @param app The application context.
+     * @param engine_package The engine to use, or null for the system default.
+     */
+    private static void startEngine(final Context app, final String engine_package) {
+        final TextToSpeech[] created = new TextToSpeech[1];
+        final String name = engine_package == null ? "default" : engine_package;
+
+        TextToSpeech.OnInitListener listener = status -> {
+            if (status != TextToSpeech.SUCCESS) {
+                Log.e(TAG, "INIT_FAILED engine=" + name + " status=" + status);
+                if (created[0] != null) {
+                    created[0].shutdown();
+                    created[0] = null;
+                }
+                engine = null;
+                /* Some devices ship an engine but leave no default selected; try
+                 * that engine by name before giving up on speech. */
+                if (engine_package == null) {
+                    startEngine(app, FALLBACK_ENGINE);
+                } else {
+                    failed = true;
+                }
+                return;
+            }
+
+            chooseVoice();
+            engine.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                @Override
+                public void onStart(String utterance_id) {
+                    Log.i(TAG, "START " + utterance_id);
+                }
+
+                @Override
+                public void onDone(String utterance_id) {
+                    Log.i(TAG, "DONE " + utterance_id);
+                }
+
+                @Override
+                public void onError(String utterance_id) {
+                    Log.e(TAG, "ERROR " + utterance_id);
+                }
+            });
+            ready = true;
+            Log.i(TAG, "INIT_OK engine=" + name + " voice=" + (voice == null ? "none" : voice.toLanguageTag()));
+            while (!pending.isEmpty()) say(pending.poll());
+        };
+
+        TextToSpeech new_engine = engine_package == null
+                ? new TextToSpeech(app, listener)
+                : new TextToSpeech(app, listener, engine_package);
+        created[0] = new_engine;
+        engine = new_engine;
     }
 
     /** Pick the best voice the engine actually has, and log what it offered. */
